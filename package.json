@@ -1,6 +1,6 @@
 {
   "name": "fanink-ahoy-tracker",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "各端统一的 Ahoy 埋点封装，供 Web、H5 和小程序上报 Visit 与页面事件",
   "keywords": [
     "ahoy",

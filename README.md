@@ -191,8 +191,6 @@ npm login
 npm publish
 ```
 
-发布到个人账号 `breezes0_0`。包名是不带作用域的 `fanink-ahoy-tracker`，按公开包发布。
-
 升版本后再发：
 
 ```bash
