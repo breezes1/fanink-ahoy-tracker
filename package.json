@@ -1,0 +1,41 @@
+{
+  "name": "fanink-ahoy-tracker",
+  "version": "0.1.0",
+  "description": "各端统一的 Ahoy 埋点封装，供 Web、H5 和小程序上报 Visit 与页面事件",
+  "keywords": [
+    "ahoy",
+    "analytics",
+    "tracker",
+    "miniprogram",
+    "zhifutong"
+  ],
+  "license": "UNLICENSED",
+  "author": "breezes0_0",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "homepage": "https://github.com/breezes1/fanink-ahoy-tracker#readme",
+  "bugs": {
+    "url": "https://github.com/breezes1/fanink-ahoy-tracker/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/breezes1/fanink-ahoy-tracker.git"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "prepublishOnly": "npm test"
+  }
+}
