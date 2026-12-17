@@ -65,9 +65,6 @@ describe("Ahoy tracker", () => {
     tracker = createTracker({
       apiBase: "https://api.example.com",
       product: "B_WEB",
-      getAuthHeaders() {
-        return { Token: "customer-token" };
-      },
       runtime
     });
   });
@@ -633,6 +630,14 @@ describe("Ahoy tracker", () => {
   });
 
   it("登录后 associate 只传当前 visit_token，并带上业务请求头", async () => {
+    tracker = createTracker({
+      apiBase: "https://api.example.com",
+      product: "B_WEB",
+      getAuthHeaders() {
+        return { Token: "customer-token" };
+      },
+      runtime
+    });
     await tracker.ensureVisit();
     await tracker.associate();
 
@@ -660,20 +665,37 @@ describe("Ahoy tracker", () => {
     assert.equal(associateRequest.headers["User-Token"], "user-token");
   });
 
-  it("setAuthToken 后 associate 自己带上对应端请求头", async () => {
+  it("getAuthToken 后 associate 按端补上请求头", async () => {
+    tracker = createTracker({
+      apiBase: "https://api.example.com",
+      product: "B_MINI",
+      getAuthToken() {
+        return "mini-customer-token";
+      },
+      runtime
+    });
+
+    await tracker.associate();
+
+    const associateRequest = runtime.requests.find((item) => item.url.endsWith("/ahoy/visits/associate"));
+    assert.equal(associateRequest.headers.Token, "mini-customer-token");
+  });
+
+  it("associate 传入 getAuthToken 后按端补上请求头", async () => {
     tracker = createTracker({
       apiBase: "https://api.example.com",
       product: "B_MINI",
       runtime
     });
 
-    tracker.setAuthToken("mini-customer-token");
-    await tracker.associate();
+    await tracker.associate(function () {
+      return "mini-customer-token";
+    });
 
     const associateRequest = runtime.requests.find((item) => item.url.endsWith("/ahoy/visits/associate"));
     assert.equal(associateRequest.url, "https://api.example.com/b_mini/v1/ahoy/visits/associate");
     assert.equal(associateRequest.headers.Token, "mini-customer-token");
-    assert.equal(runtime.getItem("ahoy_auth_token"), "mini-customer-token");
+    assert.equal(runtime.getItem("ahoy_auth_token"), null);
   });
 
   it("换新 visit 时如果已登录会自动再关联一次", async () => {
@@ -686,8 +708,9 @@ describe("Ahoy tracker", () => {
       runtime
     });
 
-    tracker.setAuthToken("user-token");
-    await tracker.ensureVisit();
+    await tracker.associate(function () {
+      return "user-token";
+    });
     runtime.setNow(Date.parse("2026-12-16T08:31:00+08:00"));
     await tracker.ensureVisit();
 
@@ -695,6 +718,57 @@ describe("Ahoy tracker", () => {
     assert.equal(associateRequests.length, 2);
     assert.equal(associateRequests[1].headers["User-Token"], "user-token");
     assert.equal(associateRequests[1].body.visit_token, "visit-2");
+  });
+
+  it("换新 visit 时从 getAuthToken 取当前登录令牌", async () => {
+    let currentUserToken = "user-token-1";
+    runtime = createMemoryRuntime({
+      uuids: ["visitor-1", "visit-1", "visit-2"]
+    });
+    tracker = createTracker({
+      apiBase: "https://api.example.com",
+      product: "C_H5",
+      getAuthToken() {
+        return currentUserToken;
+      },
+      runtime
+    });
+
+    await tracker.ensureVisit();
+    currentUserToken = "user-token-2";
+    runtime.setNow(Date.parse("2026-12-16T08:31:00+08:00"));
+    await tracker.ensureVisit();
+
+    const associateRequests = runtime.requests.filter((item) => item.url.endsWith("/ahoy/visits/associate"));
+    assert.equal(associateRequests.length, 2);
+    assert.equal(associateRequests[0].headers["User-Token"], "user-token-1");
+    assert.equal(associateRequests[1].headers["User-Token"], "user-token-2");
+    assert.equal(associateRequests[1].body.visit_token, "visit-2");
+    assert.equal(runtime.getItem("ahoy_auth_token"), null);
+  });
+
+  it("getAuthToken 为空时换新 visit 不再自动关联", async () => {
+    let currentUserToken = "user-token";
+    runtime = createMemoryRuntime({
+      uuids: ["visitor-1", "visit-1", "visit-2"]
+    });
+    tracker = createTracker({
+      apiBase: "https://api.example.com",
+      product: "C_H5",
+      getAuthToken() {
+        return currentUserToken;
+      },
+      runtime
+    });
+
+    await tracker.ensureVisit();
+    currentUserToken = "";
+    runtime.setNow(Date.parse("2026-12-16T08:31:00+08:00"));
+    await tracker.ensureVisit();
+
+    const associateRequests = runtime.requests.filter((item) => item.url.endsWith("/ahoy/visits/associate"));
+    assert.equal(associateRequests.length, 1);
+    assert.equal(runtime.getItem("ahoy_visit_token"), "visit-2");
   });
 
   it("Web runtime 按官方 ahoy.js 读取落地页和 document.referrer", () => {
@@ -850,10 +924,146 @@ describe("Ahoy tracker", () => {
       product: "B_WEB",
       runtime
     });
-    tracker.setAuthToken("customer-token");
+    await tracker.associate(function () {
+      return "customer-token";
+    });
     tracker.clearAuthToken();
 
     await assert.rejects(() => tracker.associate());
-    assert.equal(runtime.getItem("ahoy_auth_token"), null);
+  });
+
+  it("退出只清登录令牌，后续页面仍挂在原来的 visit", async () => {
+    runtime = createMemoryRuntime({
+      uuids: ["visitor-1", "visit-1", "event-1", "event-2"]
+    });
+    tracker = createTracker({
+      apiBase: "https://api.example.com",
+      product: "C_H5",
+      runtime
+    });
+
+    await tracker.trackPageView({ path: "/home" });
+    await tracker.associate(function () {
+      return "user-a-token";
+    });
+    tracker.clearAuthToken();
+    await tracker.trackPageView({ path: "/orders" });
+
+    const visitRequests = runtime.requests.filter((item) => item.url.endsWith("/ahoy/visits"));
+    const eventRequests = runtime.requests.filter((item) => item.url.endsWith("/ahoy/events"));
+    assert.equal(runtime.getItem("ahoy_visit_token"), "visit-1");
+    assert.equal(runtime.getItem("ahoy_visitor_token"), "visitor-1");
+    assert.equal(visitRequests.length, 1);
+    assert.equal(eventRequests[eventRequests.length - 1].body.visit_token, "visit-1");
+  });
+
+  it("同一用户退出后再登录，associate 仍用原来的 visit", async () => {
+    runtime = createMemoryRuntime({
+      uuids: ["visitor-1", "visit-1", "event-1"],
+      requestImpl(payload) {
+        if (payload.url.endsWith("/ahoy/visits/associate")) {
+          return { status: 200, body: { code: 200, status: true, data: { visit_token: payload.body.visit_token } } };
+        }
+        return { status: 200, body: {} };
+      }
+    });
+    tracker = createTracker({
+      apiBase: "https://api.example.com",
+      product: "C_H5",
+      runtime
+    });
+
+    await tracker.trackPageView({ path: "/home" });
+    await tracker.associate(function () {
+      return "user-a-token";
+    });
+    tracker.clearAuthToken();
+    await tracker.associate(function () {
+      return "user-a-token";
+    });
+
+    const associateRequests = runtime.requests.filter((item) => item.url.endsWith("/ahoy/visits/associate"));
+    const visitRequests = runtime.requests.filter((item) => item.url.endsWith("/ahoy/visits"));
+    assert.equal(associateRequests.length, 2);
+    assert.equal(associateRequests[1].body.visit_token, "visit-1");
+    assert.equal(visitRequests.length, 1);
+    assert.equal(runtime.getItem("ahoy_visit_token"), "visit-1");
+    assert.equal(runtime.getItem("ahoy_visitor_token"), "visitor-1");
+  });
+
+  it("换另一个用户登录时，已关联的 visit 会换成新 visit 再关联", async () => {
+    runtime = createMemoryRuntime({
+      uuids: ["visitor-1", "visit-1", "event-1", "event-2", "visit-2", "event-3"],
+      requestImpl(payload) {
+        if (!payload.url.endsWith("/ahoy/visits/associate")) {
+          return { status: 200, body: {} };
+        }
+        if (payload.body.visit_token === "visit-1" && payload.headers["User-Token"] === "user-b-token") {
+          return { status: 200, body: { code: 600, status: false, msg: "访问已关联其他用户" } };
+        }
+        return { status: 200, body: { code: 200, status: true, data: { visit_token: payload.body.visit_token } } };
+      }
+    });
+    tracker = createTracker({
+      apiBase: "https://api.example.com",
+      product: "C_H5",
+      runtime
+    });
+
+    await tracker.trackPageView({
+      path: "/invite",
+      referral_code: "AbCdEf",
+      share_channel: "douyin"
+    });
+    await tracker.associate(function () {
+      return "user-a-token";
+    });
+    tracker.clearAuthToken();
+    await tracker.associate(function () {
+      return "user-b-token";
+    });
+
+    const associateRequests = runtime.requests.filter((item) => item.url.endsWith("/ahoy/visits/associate"));
+    const visitRequests = runtime.requests.filter((item) => item.url.endsWith("/ahoy/visits"));
+    const eventRequests = runtime.requests.filter((item) => item.url.endsWith("/ahoy/events"));
+    const leaveEvent = eventRequests.find((item) => item.body.events[0] && item.body.events[0].name === "page_leave");
+    const lastPageView = eventRequests.filter((item) => item.body.events[0] && item.body.events[0].name === "page_view").pop();
+
+    assert.equal(visitRequests.length, 2);
+    assert.equal(runtime.getItem("ahoy_visitor_token"), "visitor-1");
+    assert.equal(runtime.getItem("ahoy_visit_token"), "visit-2");
+    assert.equal(associateRequests[associateRequests.length - 1].body.visit_token, "visit-2");
+    assert.equal(associateRequests[associateRequests.length - 1].headers["User-Token"], "user-b-token");
+    assert.equal(leaveEvent.body.visit_token, "visit-1");
+    assert.equal(leaveEvent.body.events[0].properties.path, "/invite");
+    assert.equal(lastPageView.body.visit_token, "visit-2");
+    assert.equal(lastPageView.body.events[0].properties.path, "/invite");
+    assert.equal(lastPageView.body.events[0].properties.referral_code, undefined);
+    assert.equal(lastPageView.body.events[0].properties.share_channel, undefined);
+  });
+
+  it("associate 因访问不存在失败时不换 visit", async () => {
+    runtime = createMemoryRuntime({
+      uuids: ["visitor-1", "visit-1"],
+      requestImpl(payload) {
+        if (payload.url.endsWith("/ahoy/visits/associate")) {
+          return { status: 200, body: { code: 600, status: false, msg: "访问不存在" } };
+        }
+        return { status: 200, body: {} };
+      }
+    });
+    tracker = createTracker({
+      apiBase: "https://api.example.com",
+      product: "C_H5",
+      runtime
+    });
+
+    await assert.rejects(() => tracker.associate(function () {
+      return "user-a-token";
+    }));
+
+    const visitRequests = runtime.requests.filter((item) => item.url.endsWith("/ahoy/visits"));
+    assert.equal(visitRequests.length, 1);
+    assert.equal(runtime.getItem("ahoy_visit_token"), "visit-1");
   });
 });

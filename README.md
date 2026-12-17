@@ -6,10 +6,18 @@
 
 源码仓库是 [breezes1/fanink-ahoy-tracker](https://github.com/breezes1/fanink-ahoy-tracker)。npm 包名是 `fanink-ahoy-tracker`。
 
-tracker 会自己维护访客令牌和访问令牌：
+`apiBase` 填 API 主机根地址，不要带 `/uapi`、`/api`、`/b_mini`。tracker 会自己拼：
+
+- `POST /ahoy/visits`
+- `POST /ahoy/events`
+- B Web 关联：`POST /api/v1/ahoy/visits/associate`，请求头 `Token`
+- B 小程序关联：`POST /b_mini/v1/ahoy/visits/associate`，请求头 `Token`
+- C 端关联：`POST /uapi/v1/ahoy/visits/associate`，请求头 `User-Token`
+
+tracker 会自己维护访客令牌和访问令牌。登录 Token 不写入 cookie 或 Storage，只通过业务传入的 `getAuthToken` 读取：
 
 - Web / H5：cookie 保存 `visitor_token` / `visit_token`，失败事件队列放在 localStorage。访客 cookie 有效期 2 年，visit cookie 有效期 30 分钟
-- 小程序：Storage 保存访客令牌、访问令牌、登录令牌和失败队列
+- 小程序：Storage 保存访客令牌、访问令牌和失败队列
 
 Visit 超过 30 分钟会换新。创建 Visit 时：
 
@@ -22,17 +30,19 @@ Visit 超过 30 分钟会换新。创建 Visit 时：
 
 推荐码、分享渠道只在落地页第一次进入时传。切后台再回来的那次进入不带。后续页面不要传。微信场景值可以一直带。没有的键不要传空串。
 
+创建 tracker 时传入 `getAuthToken`。Web 刷新、小程序冷启动后，回调要重新挂上，Visit 换新才能继续自动关联。
+
 ## 函数清单
 
 | 函数 | 说明 |
 |---|---|
-| `createWebTracker({ apiBase, product })` | 创建 Web / H5 tracker。`product` 用 `B_WEB` 或 `C_H5`。创建后会在页面就绪时建 Visit，并监听切后台、关页 |
-| `createMiniTracker({ apiBase, product, wx })` | 创建小程序 tracker。`product` 用 `B_MINI` 或 `C_MINI`。创建后会立刻建 Visit，并监听 App 前后台 |
+| `createWebTracker({ apiBase, product, getAuthToken })` | 创建 Web / H5 tracker。`product` 用 `B_WEB` 或 `C_H5`。创建后会在页面就绪时建 Visit，并监听切后台、关页。传入 `getAuthToken` 后，已登录启动时会自动关联 |
+| `createMiniTracker({ apiBase, product, wx, getAuthToken })` | 创建小程序 tracker。`product` 用 `B_MINI` 或 `C_MINI`。创建后会立刻建 Visit，并监听 App 前后台。传入 `getAuthToken` 后，已登录启动时会自动关联 |
 | `trackPageView(properties)` | 每进入一个页面调一次。内部会创建或复用 Visit。若上一页还没离开，会先给上一页补离开。`path` 必带；落地页第一次进入把 `referral_code` / `share_channel` 一起传；小程序可带 `wx_scene` |
 | `trackPageLeave(properties)` | 离开当前页。一般不用单独调；换页、切后台、关页时 tracker 会自动打。可以不传 `duration_ms`，由 tracker 计算。若自己传，范围仍是 0～1800000 |
-| `setAuthToken(token)` | 登录成功后写入业务 Token。B 端是 `Token`，C 端是 `User-Token` |
-| `associate()` | 把当前 Visit 关联到登录身份。登录成功后调一次。已登录又换了新 Visit 时，tracker 会自动再关联 |
-| `clearAuthToken()` | 退出登录时清掉本地 Token |
+| `getAuthToken()` | 返回当前业务 Token；未登录返回空。创建 tracker 时传入。登录、换 Token、换新 Visit 都从这里取 |
+| `associate(getAuthToken)` | 把当前 Visit 关联到登录身份。登录成功后调一次。创建时已传入回调的，这里可以不传。创建时没传的，登录时再传入，tracker 会记住它。已登录又换了新 Visit 时，会再取一次当前 Token 并自动关联。若当前 Visit 已挂到其他用户，会自动换新 Visit 再关联，并给当前页补进入 |
+| `clearAuthToken()` | 退出登录时清掉取 Token 的回调。不换 Visit，也不清访客令牌 |
 | `flush()` | 补发队列里还没发出去的事件。小程序切后台时 tracker 会自动补发 |
 | `ensureVisit()` | 创建或复用当前 Visit。一般不用单独调；创建 tracker、上报和关联时会自动执行 |
 
@@ -59,7 +69,10 @@ const { createWebTracker } = require("fanink-ahoy-tracker");
 
 const tracker = createWebTracker({
   apiBase: "https://your-api-host",
-  product: "B_WEB" // C 端 H5 用 C_H5
+  product: "B_WEB", // C 端 H5 用 C_H5
+  getAuthToken() {
+    return currentCustomerToken || ""; // C 端返回当前 User-Token
+  }
 });
 
 // 每进入一个页面调一次。落地页第一次进入有推荐码或分享渠道时，跟这次上报一起传
@@ -85,7 +98,10 @@ import router from "./router";
 
 const tracker = createWebTracker({
   apiBase: "https://your-api-host",
-  product: "B_WEB"
+  product: "B_WEB",
+  getAuthToken() {
+    return currentCustomerToken || "";
+  }
 });
 
 const app = createApp(App);
@@ -131,7 +147,10 @@ const { createMiniTracker } = require("fanink-ahoy-tracker");
 
 const tracker = createMiniTracker({
   apiBase: "https://your-api-host",
-  product: "B_MINI" // C 端小程序用 C_MINI
+  product: "C_MINI", // B 端小程序用 B_MINI
+  getAuthToken() {
+    return currentUserToken || ""; // B 端返回当前 Token
+  }
 });
 
 let launchOptions = {};
@@ -163,12 +182,35 @@ Page({
 
 ### 登录与退出
 
-```js
-tracker.setAuthToken(currentCustomerToken); // C 端传入 User-Token
-await tracker.associate();
+`getAuthToken` 每次都读业务当前登录态。登录 Token 过期换新后，tracker 下次关联会自己取到新值，不用再通知一遍。
 
+启动时如果已经登录，创建 tracker 时传入回调即可。第一次建 Visit 时会自动关联。
+
+未登录先逛几个页面，再登录：登录前不用 `associate`。登录成功后调一次 `associate`。这段 Visit 里登录前的页面会一起挂到当前用户。创建时已经传入回调的：
+
+```js
+await tracker.associate();
+```
+
+创建时没传回调的，登录成功时再传入：
+
+```js
+await tracker.associate(function () {
+  return currentCustomerToken || "";
+});
+```
+
+启动时 Token 还没取到，第一次 Visit 会先按匿名创建。Token 就绪后再调一次 `associate`。
+
+退出登录时清掉回调。访客令牌和当前 Visit 都留着，后面未登录继续逛仍算同一次打开。
+
+```js
 tracker.clearAuthToken();
 ```
+
+同一用户退出后再登录：再调一次 `associate(getAuthToken)`。Visit 还在 30 分钟内就继续用原来的。
+
+换另一个用户登录：再调一次 `associate(getAuthToken)`。当前 Visit 已经挂到上一个用户时，tracker 会换新 Visit 再关联，并给当前页补一次进入。新 Visit 的这次进入不带推荐码和分享渠道。访客令牌不变。
 
 ## 安装
 
@@ -202,7 +244,10 @@ npm publish
 
 - 事件名只用 `page_view` / `page_leave`
 - `product` 必填：`B_WEB` / `B_MINI` / `C_MINI` / `C_H5`
+- `apiBase` 用 API 主机根地址，不要带业务路径前缀
+- B 端登录头是 `Token`，C 端登录头是 `User-Token`
 - 不要传 `user_id` / `customer_id`
 - Visit 的 `platform` 是系统平台：Web 为 `Web`，小程序为 `ios` / `android`。端差异看事件里的 `product`
 - 屏幕宽高会随 Visit 上报，当前表结构不入库
 - 一次前台停留对应一次进入和一次离开。同一页切出去再回来，算两段停留
+- 取 Token 的回调只留在当前这次页面运行里。Web 刷新、小程序冷启动后，要在创建 tracker 时重新传入

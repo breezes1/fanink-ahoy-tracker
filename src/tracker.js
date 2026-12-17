@@ -25,8 +25,7 @@ const STORAGE_KEYS = {
   visitorToken: "ahoy_visitor_token",
   visitToken: "ahoy_visit_token",
   visitStartedAt: "ahoy_visit_started_at",
-  eventQueue: "ahoy_event_queue",
-  authToken: "ahoy_auth_token"
+  eventQueue: "ahoy_event_queue"
 };
 
 const AUTH_HEADER_NAMES = {
@@ -122,6 +121,8 @@ function createTracker(options) {
   const associatePath = options.associatePath || ASSOCIATE_PATHS[product];
   const getAuthHeaders = options.getAuthHeaders || function () { return {}; };
   const runtime = options.runtime;
+  // 当前取登录 Token 的回调。associate 传入后记住，clearAuthToken 清掉
+  let authTokenGetter = typeof options.getAuthToken === "function" ? options.getAuthToken : null;
   // 第一次创建 Visit 时用 tracker 刚建好时记下的落地页，避免后面路由跳转改掉入口地址
   let pendingVisitContext = options.initialVisitContext || null;
   let ensureVisitPromise = null;
@@ -150,9 +151,16 @@ function createTracker(options) {
     });
   }
 
+  function rememberAuthTokenGetter(nextGetAuthToken) {
+    if (typeof nextGetAuthToken === "function") {
+      authTokenGetter = nextGetAuthToken;
+    }
+  }
+
   function readAuthToken() {
-    const authToken = runtime.getItem(STORAGE_KEYS.authToken);
-    if (!authToken) return null;
+    if (typeof authTokenGetter !== "function") return null;
+    const authToken = authTokenGetter();
+    if (authToken == null) return null;
     return String(authToken).trim() || null;
   }
 
@@ -169,21 +177,33 @@ function createTracker(options) {
     return headers;
   }
 
-  function setAuthToken(authToken) {
-    const value = authToken == null ? "" : String(authToken).trim();
-    if (!value) {
-      clearAuthToken();
-      return;
-    }
-    runtime.setItem(STORAGE_KEYS.authToken, value);
+  function hasAuthHeaders() {
+    return Object.keys(authHeaders()).length > 0;
   }
 
+  // 退出登录时清掉取 Token 的回调。不换 Visit，也不清访客令牌
   function clearAuthToken() {
-    if (typeof runtime.removeItem === "function") {
-      runtime.removeItem(STORAGE_KEYS.authToken);
-      return;
+    authTokenGetter = null;
+  }
+
+  function readAssociateBody(response) {
+    return response && response.body ? response.body : {};
+  }
+
+  // 业务壳 HTTP 多为 200，失败看 body.code / status
+  function assertAssociateSucceeded(response) {
+    const responseBody = readAssociateBody(response);
+    const businessCode = Number(responseBody.code);
+    const failed = responseBody.status === false
+      || (responseBody.code != null && businessCode !== 200 && businessCode !== 201);
+    if (!failed) return;
+
+    const error = new Error(responseBody.msg || "关联失败");
+    const message = String(responseBody.msg || "");
+    if (businessCode === 600 && message.indexOf("已关联其他") !== -1) {
+      error.code = "VISIT_TAKEN";
     }
-    runtime.setItem(STORAGE_KEYS.authToken, "");
+    throw error;
   }
 
   async function associateVisit(visitToken) {
@@ -194,7 +214,20 @@ function createTracker(options) {
       throw new Error("还没有登录令牌");
     }
 
-    return postJson(associatePath, { visit_token: visitToken }, headers);
+    const response = await postJson(associatePath, { visit_token: visitToken }, headers);
+    assertAssociateSucceeded(response);
+    return response;
+  }
+
+  // 换账号时丢掉当前 visit，访客令牌继续留着
+  function clearVisitSession() {
+    if (typeof runtime.removeItem === "function") {
+      runtime.removeItem(STORAGE_KEYS.visitToken);
+      runtime.removeItem(STORAGE_KEYS.visitStartedAt);
+      return;
+    }
+    runtime.setItem(STORAGE_KEYS.visitToken, "");
+    runtime.setItem(STORAGE_KEYS.visitStartedAt, "");
   }
 
   async function sendEvents(body) {
@@ -255,7 +288,7 @@ function createTracker(options) {
     return typeof runtime.getVisitContext === "function" ? (runtime.getVisitContext() || {}) : {};
   }
 
-  async function ensureVisit() {
+  async function ensureVisit(ensureOptions) {
     if (ensureVisitPromise) return ensureVisitPromise;
 
     ensureVisitPromise = (async function () {
@@ -271,7 +304,8 @@ function createTracker(options) {
         visitToken = runtime.uuid();
         persistVisit(visitorToken, visitToken, now);
         await postJson("/ahoy/visits", visitBody(runtime, visitToken, visitorToken, currentVisitContext()));
-        if (readAuthToken()) {
+        // associate 自己会再关联，这里避免同一次调用打两次
+        if (!(ensureOptions && ensureOptions.skipAssociate) && hasAuthHeaders()) {
           await associateVisit(visitToken);
         }
       } else {
@@ -435,14 +469,33 @@ function createTracker(options) {
     await ensureVisit();
   }
 
-  async function associate() {
-    const visit = await ensureVisit();
-    return associateVisit(visit.visit_token);
+  async function associate(nextGetAuthToken) {
+    rememberAuthTokenGetter(nextGetAuthToken);
+    const visit = await ensureVisit({ skipAssociate: true });
+    try {
+      return await associateVisit(visit.visit_token);
+    } catch (error) {
+      if (!error || error.code !== "VISIT_TAKEN") throw error;
+
+      // 当前 Visit 已挂到别人身上，先离开当前页，再开一段新 Visit 给这次登录
+      const pageStay = currentPageStay;
+      if (pageStay) {
+        await leaveCurrentPageStay();
+      }
+      clearVisitSession();
+      const nextVisit = await ensureVisit();
+      if (pageStay) {
+        await trackPageView(resumePropertiesFromStay(pageStay.properties));
+      }
+      return {
+        visit: nextVisit,
+        switched: true
+      };
+    }
   }
 
   return {
     ensureVisit,
-    setAuthToken,
     clearAuthToken,
     trackPageView,
     trackPageLeave,
