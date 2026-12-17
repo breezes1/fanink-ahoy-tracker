@@ -2,7 +2,7 @@
 
 const VISIT_DURATION_MS = 30 * 60 * 1000;
 const MAX_EVENTS_PER_REQUEST = 10;
-const DURATION_MAX_MS = 1_800_000;
+const DURATION_MAX_MS = 1800000;
 const PROPERTY_KEYS = [
   "product",
   "path",
